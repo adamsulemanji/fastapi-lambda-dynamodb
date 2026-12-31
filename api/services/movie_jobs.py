@@ -4,11 +4,12 @@ import os
 import time
 import uuid
 from decimal import Decimal
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import boto3
 from boto3.dynamodb.conditions import Key
 
+from services.movie_import import import_movies, load_import, store_import
 from services.movies import backfill_movies
 
 
@@ -25,6 +26,10 @@ jobs_table = dynamodb.Table(jobs_table_name)
 ACTIVE_STATUSES = {"PENDING", "IN_PROGRESS"}
 TERMINAL_STATUSES = {"SUCCEEDED", "FAILED"}
 JOB_TTL_SECONDS = 60 * 60 * 24 * 7
+
+
+class ActiveJobError(Exception):
+    """A sync or import is already running for the user."""
 
 
 def _now_epoch() -> int:
@@ -114,16 +119,27 @@ def _find_active_job_for_username(username: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def create_movies_job(username: str, force: bool = False) -> Dict[str, Any]:
+def create_movies_job(
+    username: str,
+    force: bool = False,
+    import_entries: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Queue a movies job: a Letterboxd scrape, or an import when import_entries is given.
+    """
     if not scrape_queue_url:
         raise RuntimeError("MOVIES_SCRAPE_QUEUE_URL is not configured")
 
     active_job = _find_active_job_for_username(username)
     if active_job:
+        if import_entries is not None:
+            # Returning the other job would silently drop the uploaded list.
+            raise ActiveJobError(f"Job {active_job['job_id']} is still running for {username}")
         return _public_job(active_job, existing_job=True)
 
     now = _now_epoch()
     job_id = str(uuid.uuid4())
+    import_key = store_import(job_id, import_entries) if import_entries is not None else None
     job_item = {
         "job_id": job_id,
         "username": username,
@@ -148,6 +164,8 @@ def create_movies_job(username: str, force: bool = False) -> Dict[str, Any]:
         "username": username,
         "force": bool(force),
     }
+    if import_key:
+        payload["import_key"] = import_key
 
     try:
         sqs.send_message(
@@ -184,7 +202,7 @@ def get_movies_job(job_id: str) -> Optional[Dict[str, Any]]:
     return _public_job(item)
 
 
-def _run_movies_job(job_id: str, username: str, force: bool) -> None:
+def _run_movies_job(job_id: str, username: str, force: bool, import_key: Optional[str] = None) -> None:
     existing = jobs_table.get_item(Key={"job_id": job_id}).get("Item")
     if not existing:
         logger.warning("Job %s no longer exists", job_id)
@@ -233,11 +251,18 @@ def _run_movies_job(job_id: str, username: str, force: bool) -> None:
         last_progress_write = now
 
     try:
-        result = backfill_movies(
-            username=username,
-            force=force,
-            progress_callback=progress_callback,
-        )
+        if import_key:
+            result = import_movies(
+                username=username,
+                entries=load_import(import_key),
+                progress_callback=progress_callback,
+            )
+        else:
+            result = backfill_movies(
+                username=username,
+                force=force,
+                progress_callback=progress_callback,
+            )
         if result.get("success"):
             _update_job(
                 job_id,
@@ -281,4 +306,4 @@ def process_sqs_record(record: Dict[str, Any]) -> None:
     job_id = payload["job_id"]
     username = payload["username"]
     force = bool(payload.get("force", False))
-    _run_movies_job(job_id=job_id, username=username, force=force)
+    _run_movies_job(job_id=job_id, username=username, force=force, import_key=payload.get("import_key"))

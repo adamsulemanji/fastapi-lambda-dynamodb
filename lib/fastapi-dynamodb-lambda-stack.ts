@@ -541,8 +541,9 @@ export class FastapiDynamodbLambdaStack extends cdk.Stack {
       }
     );
 
-    table_movies.grantReadData(posterBuildManifestLambda);
-    moviesCacheBucket.grantRead(posterBuildManifestLambda);
+    // Building the manifest can sync movies first, and that writes the cache.
+    table_movies.grantReadWriteData(posterBuildManifestLambda);
+    moviesCacheBucket.grantReadWrite(posterBuildManifestLambda);
     table_movies_poster_jobs.grantReadWriteData(posterBuildManifestLambda);
     table_movies_poster_jobs.grantReadWriteData(posterProcessItemLambda);
     table_movies_poster_jobs.grantReadWriteData(posterRenderLambda);

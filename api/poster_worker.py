@@ -14,6 +14,7 @@ from services.movie_poster_jobs import (
     increment_movie_poster_job_progress,
     mark_movie_poster_job_failed,
     mark_movie_poster_job_succeeded,
+    poster_job_includes_all,
     update_movie_poster_job,
 )
 from services.movies import backfill_movies, get_cached_movies
@@ -147,6 +148,20 @@ def _best_grid(available_tiles: int) -> Dict[str, int]:
             best_columns, best_rows = columns, rows
 
     return {"columns": best_columns, "rows": best_rows}
+
+
+def _grid_for_all(tile_count: int) -> Dict[str, int]:
+    """
+    Pick a grid with room for every tile, in the same shape range as _best_grid
+    and with as few blank tiles as possible, e.g. 407 tiles -> 23x18 (7 blank).
+    """
+    grids = []
+    for rows in range(1, math.isqrt(max(tile_count - 1, 0)) + 2):
+        columns = max(rows, math.ceil(tile_count / rows))
+        if columns <= rows + max(1, rows // 3):
+            grids.append((columns * rows - tile_count, -rows, columns))
+    _, negative_rows, columns = min(grids)
+    return {"columns": columns, "rows": -negative_rows}
 
 
 def build_manifest_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
@@ -318,13 +333,15 @@ def render_poster_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]
     if not tile_keys:
         raise ValueError("No valid posters available to render")
 
-    # Choose a fully filled, poster-shaped grid; drop the oldest movies that don't fit.
-    layout = _best_grid(len(tile_keys))
+    # By default choose a fully filled, poster-shaped grid and drop the oldest movies
+    # that don't fit. Jobs with include_all keep every movie and leave blanks at the end.
+    include_all = poster_job_includes_all(job_id)
+    layout = _grid_for_all(len(tile_keys)) if include_all else _best_grid(len(tile_keys))
     columns = layout["columns"]
     rows = layout["rows"]
-    movie_tiles = columns * rows
+    movie_tiles = min(columns * rows, len(tile_keys))
     dropped_tiles = len(tile_keys) - movie_tiles
-    blank_tiles = 0
+    blank_tiles = columns * rows - movie_tiles
 
     # source_index follows the cached movie order (newest first), so keep the lowest indexes.
     kept_indexes = sorted(tile_keys)[:movie_tiles]

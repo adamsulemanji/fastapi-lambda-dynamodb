@@ -13,6 +13,11 @@ class MoviePosterJobRequest(BaseModel):
         le=5000,
         description="0 means all logged movies, otherwise use this many movies",
     )
+    include_all: bool = Field(
+        False,
+        description="Show every poster, leaving a few blank tiles at the end if needed. "
+        "By default the oldest movies are dropped so the grid is completely filled.",
+    )
 
 
 class MoviePosterJobResponse(BaseModel):

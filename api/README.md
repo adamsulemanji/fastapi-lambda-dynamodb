@@ -68,6 +68,18 @@ curl "http://localhost:8000/movies/search?username=some_user&limit=10&fast=false
 ```
 If cache is stale/missing, the response returns immediately and includes `X-Movies-Job-Id`.
 
+### Import from a Letterboxd export
+Use this when Letterboxd won't serve the film listing to the worker (the scrape then
+falls back to RSS and only finds recent films). `watched.csv` comes from the user's
+Letterboxd data export; only its `Letterboxd URI` column is required.
+```sh
+curl -X POST "http://localhost:8000/movies/import?username=some_user" \
+  -H "Content-Type: text/csv" \
+  --data-binary @watched.csv
+```
+It returns a job for `GET /movies/jobs/<job_id>`. Films that are already cached are not
+fetched again, so importing the same file twice only retries what failed.
+
 ## Async Movie Poster Jobs
 
 Create a color-sorted diary poster job:
@@ -87,7 +99,7 @@ curl http://localhost:8000/movies/poster-jobs/<job_id>
 - `1+`: use that many movies (or all available if fewer exist)
 
 Layout behavior:
-- auto-selects a perfect rectangle with no trailing gaps
-- if the selected movie count is prime, adds one blank tile
+- by default, auto-selects a completely filled rectangle and drops the oldest movies that don't fit
+- with `"include_all": true`, shows every movie and leaves a few blank tiles at the end if needed
 
 When the job reaches `SUCCEEDED`, `output_url` is returned as a presigned S3 URL for the generated PNG.
