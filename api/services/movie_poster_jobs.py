@@ -144,7 +144,7 @@ def _find_active_job_for_username(username: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def create_movie_poster_job(username: str, movie_count: int = 0) -> Dict[str, Any]:
+def create_movie_poster_job(username: str, movie_count: int = 0, include_all: bool = False) -> Dict[str, Any]:
     if not poster_state_machine_arn:
         raise RuntimeError("MOVIES_POSTER_STATE_MACHINE_ARN is not configured")
 
@@ -162,6 +162,7 @@ def create_movie_poster_job(username: str, movie_count: int = 0) -> Dict[str, An
         "username": username,
         "movie_count": int(movie_count),
         "bootstrap_movies": bootstrap_movies,
+        "include_all": bool(include_all),
         "status": "QUEUED",
         "created_at": now,
         "updated_at": now,
@@ -235,6 +236,11 @@ def get_movie_poster_job(job_id: str) -> Optional[Dict[str, Any]]:
     if not item:
         return None
     return _public_job(item)
+
+
+def poster_job_includes_all(job_id: str) -> bool:
+    item = jobs_table.get_item(Key={"job_id": job_id}).get("Item") or {}
+    return bool(item.get("include_all", False))
 
 
 def update_movie_poster_job(job_id: str, attributes: Dict[str, Any]) -> None:

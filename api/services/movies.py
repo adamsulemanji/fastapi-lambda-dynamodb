@@ -51,6 +51,9 @@ LETTERBOXD_NS = "https://letterboxd.com"
 WATCHED_DATE_PATTERN = re.compile(r"^Watched on (?P<date>.+)\.$")
 WATCHED_SHORT_DATE_PATTERN = re.compile(r"^Watched (?P<date>\d{1,2} [A-Za-z]{3} \d{4})$")
 REVIEWED_ON_PATTERN = re.compile(r"^Reviewed on (?P<date>.+)$")
+FILM_URL_PATTERN = re.compile(
+    r"^https?://(?:www\.)?letterboxd\.com/(?:[A-Za-z0-9_]+/)?film/(?P<slug>[A-Za-z0-9_-]+)(?:[/?#]|$)"
+)
 BROWSER_IMPERSONATIONS = ("chrome124", "chrome123", "chrome120")
 MAX_LISTING_PAGES = 20  # Reasonable limit to prevent infinite pagination loops
 # Number of film pages scraped concurrently. Keep this small: Letterboxd rate limits aggressively.
@@ -114,16 +117,14 @@ def _build_films_page_url(username: str, page_number: int) -> str:
         return base_url
     return f"{base_url}page/{page_number}/"
 
-def _normalize_review_url_to_film_url(username: str, url: str) -> str:
+def canonical_film_url(url: str) -> Optional[str]:
     """
-    Convert a user review URL (/username/film/<slug>/) to a canonical film URL.
+    Reduce any film URL (/film/<slug>/ or /<username>/film/<slug>/<n>/) to
+    https://letterboxd.com/film/<slug>/. Returns None for anything else, such as
+    a list or a different site.
     """
-    user_review_prefix = f"{DOMAIN}{username}/film/"
-    if url.startswith(user_review_prefix):
-        slug = url[len(user_review_prefix):].strip("/")
-        if slug:
-            return f"{DOMAIN}film/{slug}/"
-    return url
+    match = FILM_URL_PATTERN.match(url or "")
+    return f"{DOMAIN}film/{match.group('slug')}/" if match else None
 
 def _clean_json_ld_text(raw_text: str) -> str:
     """
@@ -348,16 +349,21 @@ def _extract_movies_from_rss(username: str, max_movies: Optional[int] = MAX_MOVI
     if channel is None:
         return []
 
-    items = channel.findall("item")
+    # The feed also contains the user's lists, and one entry per rewatch: keep the
+    # newest entry for each film and skip everything that isn't a film.
+    items_by_url: Dict[str, ET.Element] = {}
+    for item in channel.findall("item"):
+        film_url = canonical_film_url(item.findtext("link", default="").strip())
+        if film_url:
+            items_by_url.setdefault(film_url, item)
+
+    film_urls = list(items_by_url)
     if max_movies and max_movies > 0:
-        items = items[:max_movies]
+        film_urls = film_urls[:max_movies]
+    items = [items_by_url[url] for url in film_urls]
 
     # Enrich the newest entries with film page metadata, fetching the pages concurrently.
-    film_urls = [
-        _normalize_review_url_to_film_url(username, item.findtext("link", default=""))
-        for item in items
-    ]
-    enrich_urls = [url for url in film_urls[:RSS_DIRECTOR_ENRICH_LIMIT] if url]
+    enrich_urls = film_urls[:RSS_DIRECTOR_ENRICH_LIMIT]
     metadata_by_url: Dict[str, Dict[str, Any]] = dict(
         zip(enrich_urls, _executor.map(_fetch_movie_page_metadata, enrich_urls))
     )
@@ -402,7 +408,7 @@ def _extract_movies_from_rss(username: str, max_movies: Optional[int] = MAX_MOVI
 
         movies.append({
             "title": parsed_title,
-            "letterboxd_url": film_url or review_url,
+            "letterboxd_url": film_url,
             "poster_url": poster_url,
             "rating": rating,
             "director": directors,

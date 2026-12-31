@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, Body, HTTPException, Query, Response, status
 from typing import List
 from schemas.movies import (
     MoviesSearch, 
@@ -11,7 +11,8 @@ from services.movies import (
     get_movies,
     get_cached_movies_state
 )
-from services.movie_jobs import create_movies_job, get_movies_job
+from services.movie_import import parse_letterboxd_csv
+from services.movie_jobs import ActiveJobError, create_movies_job, get_movies_job
 from services.movie_poster_jobs import create_movie_poster_job, get_movie_poster_job
     
 router = APIRouter()
@@ -31,9 +32,9 @@ def _create_job_or_raise(username: str, force: bool) -> dict:
         raise HTTPException(status_code=500, detail="Unable to create movies scrape job")
 
 
-def _create_poster_job_or_raise(username: str, movie_count: int) -> dict:
+def _create_poster_job_or_raise(username: str, movie_count: int, include_all: bool) -> dict:
     try:
-        return create_movie_poster_job(username=username, movie_count=movie_count)
+        return create_movie_poster_job(username=username, movie_count=movie_count, include_all=include_all)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except Exception:
@@ -154,6 +155,34 @@ def backfill_movies_route(
     return _create_job_or_raise(username=username, force=force)
 
 
+@router.post("/import", response_model=MoviesJobResponse, status_code=status.HTTP_202_ACCEPTED)
+def import_movies_route(
+    username: str = Query(..., pattern=r"^[A-Za-z0-9_]+$", description="Letterboxd username the films belong to"),
+    csv_data: str = Body(
+        ...,
+        media_type="text/csv",
+        description='watched.csv from a Letterboxd data export, or any CSV with a "Letterboxd URI" column',
+    ),
+):
+    """
+    Create an async job that fills a user's movies from a CSV instead of
+    scraping their film listing. Poll GET /movies/jobs/{job_id} for progress.
+    """
+    try:
+        entries = parse_letterboxd_csv(csv_data)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    try:
+        return create_movies_job(username=username, import_entries=entries)
+    except ActiveJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Unable to create movies import job")
+
+
 @router.post("/poster-jobs", response_model=MoviePosterJobResponse, status_code=status.HTTP_202_ACCEPTED)
 def create_movie_poster_job_route(response: Response, job: MoviePosterJobRequest):
     """
@@ -167,7 +196,11 @@ def create_movie_poster_job_route(response: Response, job: MoviePosterJobRequest
             cache_state="stale_or_missing",
             raise_non_503=False,
         )
-    return _create_poster_job_or_raise(username=job.username, movie_count=job.movie_count)
+    return _create_poster_job_or_raise(
+        username=job.username,
+        movie_count=job.movie_count,
+        include_all=job.include_all,
+    )
 
 
 @router.get("/poster-jobs/{job_id}", response_model=MoviePosterJobResponse)
